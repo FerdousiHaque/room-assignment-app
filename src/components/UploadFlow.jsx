@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { parseDeskScheduleFileAuto } from '../logic/pdfParser.js';
+import { parseAllDeskScheduleFile } from '../logic/pdfAllDeskParser.js';
 
 /**
  * Each desk gets its own independent file input + Submit button — there is
@@ -16,7 +17,13 @@ import { parseDeskScheduleFileAuto } from '../logic/pdfParser.js';
  * it's the only path with every desk's file in hand at once, so it's the
  * only one that can work out real cross-desk overflow correctly.
  */
-export default function UploadFlow({ desks, onDeskSubmit, onSubmitAll }) {
+export default function UploadFlow({ desks, onDeskSubmit, onSubmitAll, onAllDeskSubmit }) {
+  // Off = the new single "All desk" file import; on = the original one-file-per-desk
+  // import below. Deliberately not remembered: it is off every time the page loads.
+  const [separateFile, setSeparateFile] = useState(false);
+  const [allDeskFile, setAllDeskFile] = useState(null);
+  const [allDeskSummary, setAllDeskSummary] = useState(null);
+  const [allDeskError, setAllDeskError] = useState(null);
   const [pendingFiles, setPendingFiles] = useState({}); // deskId -> File
   const [submittedByDesk, setSubmittedByDesk] = useState({}); // deskId -> { fileName, rowCount }
   const [errorsByDesk, setErrorsByDesk] = useState({}); // deskId -> string
@@ -174,11 +181,133 @@ export default function UploadFlow({ desks, onDeskSubmit, onSubmitAll }) {
     }
   };
 
+  const handleSubmitAllDesk = async () => {
+    if (!allDeskFile) return;
+    setAllDeskError(null);
+    setAllDeskSummary(null);
+    setSubmittingDeskId('all');
+    if (rampRef.current) {
+      clearInterval(rampRef.current);
+      rampRef.current = null;
+    }
+    setProgress({ status: 'processing', label: 'Reading the schedule…', pct: 0 });
+    try {
+      // Stage 1 — OCR every page (0–60%, one real step per page).
+      const parsed = await parseAllDeskScheduleFile(allDeskFile, (done, total) => {
+        const pct = Math.round((done / total) * 60);
+        setProgress((prev) =>
+          prev && prev.status === 'processing' ? { ...prev, pct: Math.max(prev.pct, pct), label: `Read page ${done} of ${total}…` } : prev
+        );
+      });
+      if (parsed.rows.length === 0) {
+        throw new Error('No visits could be read from that PDF. It may not be the combined all-desk report.');
+      }
+      // Stage 2 — the parent assigns rooms and builds every desk's PDF.
+      const result = await onAllDeskSubmit(parsed, (pct, label) => {
+        setProgress((prev) =>
+          prev && prev.status === 'processing' ? { ...prev, pct: Math.max(prev.pct, Math.min(90, pct)), label } : prev
+        );
+      });
+      setAllDeskSummary({ fileName: allDeskFile.name, ...parsed, ...result });
+      finishProgress('done', 'All desks submitted');
+    } catch (err) {
+      setAllDeskError(`Couldn't process that file: ${err.message}`);
+      finishProgress('error', 'Submit failed');
+    } finally {
+      setSubmittingDeskId(null);
+    }
+  };
+
   const isProcessingAll = submittingDeskId === 'all';
+  const busy = submittingDeskId !== null;
+
+  const progressBar = progress && (
+    <div className={`upload-progress upload-progress-${progress.status}`} role="status">
+      <span className="upload-progress-text">{progress.label}</span>
+      <div className="upload-progress-row">
+        <div className="upload-progress-track">
+          <div className="upload-progress-fill" style={{ width: `${progress.pct}%` }} />
+        </div>
+        <span className="upload-progress-pct">
+          {progress.status === 'error' ? 'Failed' : `${progress.pct}%`}
+        </span>
+      </div>
+    </div>
+  );
+
+  const summary = allDeskSummary;
+  const mismatch = summary && summary.expectedTotal != null && summary.detectedTotal !== summary.expectedTotal;
 
   return (
     <section className="upload-flow">
-      <h2>Upload desk schedules</h2>
+      <div className="upload-flow-head">
+        <h2>Upload desk schedules</h2>
+        <label className="toggle-switch">
+          <span className="toggle-label">Separate File</span>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={separateFile}
+            onChange={(e) => {
+              setSeparateFile(e.target.checked);
+              setProgress(null);
+            }}
+            disabled={busy}
+          />
+          <span className="toggle-track" aria-hidden="true"><span className="toggle-thumb" /></span>
+        </label>
+      </div>
+
+      {!separateFile ? (
+        <>
+          <p className="upload-hint">
+            One combined schedule file for every desk. Each provider is placed using the desk set on
+            the Providers tab. The report holds no patient information, and none is read or saved.
+          </p>
+          <div className={`upload-desk-row ${summary ? 'done' : ''}`}>
+            <div className="upload-desk-row-main">
+              <span className="upload-desk-name">All desk</span>
+              <input
+                type="file"
+                accept="application/pdf"
+                onChange={(e) => {
+                  setAllDeskFile(e.target.files?.[0] || null);
+                  setAllDeskError(null);
+                }}
+              />
+              <button type="button" className="submit-button" onClick={handleSubmitAllDesk} disabled={!allDeskFile || busy}>
+                {isProcessingAll ? 'Processing…' : summary ? 'Re-submit' : 'Submit'}
+              </button>
+            </div>
+            {summary && (
+              <span className="upload-file">
+                Loaded {summary.fileName}: {summary.rows.length} visits used
+                {summary.expectedTotal != null ? ` (${summary.detectedTotal} of ${summary.expectedTotal} rows read)` : ''}
+                {summary.phoneCount ? `, ${summary.phoneCount} telephone ignored` : ''}
+                {Object.keys(summary.skippedByStatus).length
+                  ? `, skipped by status: ${Object.entries(summary.skippedByStatus).map(([k, v]) => `${k} ${v}`).join(', ')}`
+                  : ''}
+                {summary.scheduleDate
+                  ? `. Schedule date: ${summary.scheduleDate}`
+                  : '. No date found on the schedule; the export will fall back to today’s date'}
+              </span>
+            )}
+            {mismatch && (
+              <p className="upload-error">
+                The report says it has {summary.expectedTotal} visits but {summary.detectedTotal} were read. Check the scan and re-submit.
+              </p>
+            )}
+            {summary && summary.unknownIconCount > 0 && (
+              <p className="upload-error">
+                {summary.unknownIconCount} visit(s) had an unreadable visit-type icon and were counted as in-person.
+              </p>
+            )}
+            {allDeskError && <p className="upload-error">{allDeskError}</p>}
+          </div>
+          {progressBar}
+        </>
+      ) : (
+        <>
       <p className="upload-hint">
         Each desk submits independently — column order doesn't matter, and re-submitting a desk
         (e.g. a corrected file) only updates that desk's data. A desk's own Submit/Download only
@@ -221,19 +350,7 @@ export default function UploadFlow({ desks, onDeskSubmit, onSubmitAll }) {
         })}
       </div>
 
-      {progress && (
-        <div className={`upload-progress upload-progress-${progress.status}`} role="status">
-          <span className="upload-progress-text">{progress.label}</span>
-          <div className="upload-progress-row">
-            <div className="upload-progress-track">
-              <div className="upload-progress-fill" style={{ width: `${progress.pct}%` }} />
-            </div>
-            <span className="upload-progress-pct">
-              {progress.status === 'error' ? 'Failed' : `${progress.pct}%`}
-            </span>
-          </div>
-        </div>
-      )}
+      {progressBar}
 
       <div className="upload-submit-all-row">
         <button
@@ -251,6 +368,8 @@ export default function UploadFlow({ desks, onDeskSubmit, onSubmitAll }) {
         </span>
         {allError && <p className="upload-error">{allError}</p>}
       </div>
+        </>
+      )}
     </section>
   );
 }

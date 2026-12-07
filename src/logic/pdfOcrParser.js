@@ -74,7 +74,7 @@ const MIN_BLOCK_HEIGHT = 80;      // a candidate block shorter than this can't b
  * main import graph avoids shipping the (fairly large) OCR/WASM bundle to
  * everyone who only ever imports text-based PDFs.
  */
-async function loadDeps() {
+export async function loadDeps() {
   const [pdfjsLib, { createWorker }] = await Promise.all([
     import('pdfjs-dist'),
     import('tesseract.js')
@@ -84,7 +84,7 @@ async function loadDeps() {
   return { pdfjsLib, createWorker };
 }
 
-async function renderPageToCanvas(pdfjsLib, page) {
+export async function renderPageToCanvas(pdfjsLib, page) {
   const viewport = page.getViewport({ scale: RENDER_SCALE });
   const canvas = document.createElement('canvas');
   canvas.width = Math.ceil(viewport.width);

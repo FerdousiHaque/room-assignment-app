@@ -767,3 +767,48 @@ tr.inline-edit-row {
 @media (max-width: 700px) {
   .app-header { flex-wrap: wrap; }
 }
+
+/* ---- Upload heading row + "Separate File" toggle ---- */
+.upload-flow-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.upload-flow-head h2 { margin: 0; }
+.toggle-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 0.9rem;
+}
+.toggle-switch input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+.toggle-track {
+  position: relative;
+  width: 40px;
+  height: 22px;
+  border-radius: 11px;
+  background: #b8bec7;
+  transition: background 0.15s;
+}
+.toggle-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.15s;
+}
+.toggle-switch input:checked + .toggle-track { background: #2563eb; }
+.toggle-switch input:checked + .toggle-track .toggle-thumb { transform: translateX(18px); }
+.toggle-switch input:focus-visible + .toggle-track { outline: 2px solid #2563eb; outline-offset: 2px; }
+.toggle-switch input:disabled + .toggle-track { opacity: 0.5; cursor: not-allowed; }

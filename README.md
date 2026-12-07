@@ -356,6 +356,22 @@ after the first is ignored entirely, before patient counts, session
 duplicate can never affect room assignment. A row with no readable MRN at
 all is never treated as a duplicate of anything.
 
+## "All desk" import (single combined file)
+
+The Assign rooms tab has a **Separate File** toggle next to *Upload desk schedules*. It is **off** on every page load.
+
+- **Off (default):** the *All desk* row — choose one combined PDF and press Submit. Every provider's desk comes from the Providers tab (`homeDeskId`); the file has no desk column. On Submit, rooms are assigned across all desks and every desk's PDF is downloaded (same export as Submit All).
+- **On:** the original one-file-per-desk import, unchanged.
+
+How the combined report is read (`pdfAllDeskParser.js` for the browser OCR; `allDeskRows.js` for the pure, unit-tested rules):
+
+- The report is a scanned image, so each page is OCR'd (tesseract.js) and each row's visit-type icon is classified from its pixels: green = in-person, grey camera = video, blue phone = telephone (ignored).
+- Only rows with Status "Scheduled" count; other statuses are skipped and tallied on screen. Every row is counted, with no merging of repeats.
+- Provider names are matched to the Providers tab; near-miss OCR spellings are auto-corrected, and names still unmatched are **skipped** and listed in a warning (there is no desk to place them on).
+- The header's own "Total: N" is compared with the rows read; a mismatch is shown as a warning.
+- Rows are stored in Firestore under the key `all-desks` (Firestore rejects `__x__` field names). A later per-desk upload replaces an All-desk upload so visits are never counted twice.
+- **HIPAA:** this report carries no patient information, and none is read or saved (rows hold only time, provider and a video flag), so no patient-based checks (MRN dedupe etc.) run on this path. The Separate File import is untouched.
+
 ## PDF export
 
 One PDF per desk, `<DeskName>_<DDMonYYYY>.pdf` (date = that desk's

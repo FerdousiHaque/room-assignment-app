@@ -25,6 +25,8 @@ flowchart TD
     G --> H["downloadDeskAssignmentPdf<br/>pdfGenerator.js"]
 ```
 
+> **All desk import:** the toggle's default path feeds the same flow. `parseAllDeskScheduleFile` produces rows `{ time, provider, videoFlag? }` (no desk, no patient data), stored under `rowsByDesk['all-desks']`; the engine then runs once with every desk's rooms, and each desk's PDF is cut from that result. Unmatched names are skipped (not given placeholder rooms) because they have no desk.
+
 ## 2. Inside `deriveDayEntries` (what decides how many rooms and which kind)
 
 ```mermaid

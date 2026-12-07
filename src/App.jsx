@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { desks as seedDesks, rooms as seedRooms, providers as seedProviders } from './data/seed.js';
 import { generateDailyAssignments } from './logic/assignmentEngine.js';
-import { deriveDayEntries, buildUnmatchedProviderEntries } from './logic/pdfParser.js';
+import { deriveDayEntries, buildUnmatchedProviderEntries, normalizeName } from './logic/pdfParser.js';
+import { ALL_DESKS_KEY, correctProviderNames } from './logic/allDeskRows.js';
 import { downloadDeskAssignmentPdf } from './logic/pdfGenerator.js';
 import DeskBoard from './components/DeskBoard.jsx';
 import WarningList from './components/WarningList.jsx';
@@ -53,6 +54,19 @@ function previousDayIso(dateStr) {
   const d = new Date(`${dateStr}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() - 1);
   return d.toISOString().slice(0, 10);
+}
+
+// Rows from the combined "All desk" report carry no desk (the file has no desk
+// column — each provider's desk comes from the Providers tab). So a name that
+// isn't on the Providers tab can't be given a placeholder room: it has no desk
+// to be placed on. Those rows are split off here and skipped (and listed in a
+// warning), while rows from the per-desk files (which do have a deskId) keep
+// their usual on-screen placeholder behavior.
+function splitUnmatched(unmatched) {
+  const placeable = [];
+  const skipped = [];
+  for (const row of unmatched) (row.deskId ? placeable : skipped).push(row);
+  return { placeable, skippedNames: [...new Set(skipped.map((r) => (r.provider || '').trim()).filter(Boolean))] };
 }
 
 function MainApp({ role, onLogout }) {
@@ -135,10 +149,11 @@ function MainApp({ role, onLogout }) {
   // Recomputed live from whatever has been submitted so far — submitting
   // just one desk is enough to see that desk's assignments; submitting a
   // second desk adds to the same report rather than starting over.
-  const { dayEntries, effectiveProviders, unmatchedNames } = useMemo(() => {
-    if (combinedRows.length === 0) return { dayEntries: null, effectiveProviders: providers, unmatchedNames: [] };
+  const { dayEntries, effectiveProviders, unmatchedNames, skippedNames } = useMemo(() => {
+    if (combinedRows.length === 0) return { dayEntries: null, effectiveProviders: providers, unmatchedNames: [], skippedNames: [] };
     const { dayEntries: matchedEntries, unmatched } = deriveDayEntries(combinedRows, providers);
-    const { pseudoProviders, pseudoDayEntries } = buildUnmatchedProviderEntries(unmatched, desks);
+    const { placeable, skippedNames: skipped } = splitUnmatched(unmatched);
+    const { pseudoProviders, pseudoDayEntries } = buildUnmatchedProviderEntries(placeable, desks);
     return {
       dayEntries: [...matchedEntries, ...pseudoDayEntries],
       effectiveProviders: [...providers, ...pseudoProviders],
@@ -148,7 +163,8 @@ function MainApp({ role, onLogout }) {
       // like a silent bug. These rows still get placed on-screen (as
       // unlabeled fill-ins), just never in the Provider assignment report
       // or the exported PDF.
-      unmatchedNames: [...new Set(unmatched.map((r) => (r.provider || '').trim()).filter(Boolean))]
+      unmatchedNames: [...new Set(placeable.map((r) => (r.provider || '').trim()).filter(Boolean))],
+      skippedNames: skipped
     };
   }, [combinedRows, providers, desks]);
 
@@ -161,12 +177,19 @@ function MainApp({ role, onLogout }) {
   }, [dayEntries, effectiveProviders, rooms, date]);
 
   const warnings = useMemo(() => {
-    if (unmatchedNames.length === 0) return engineWarnings;
+    const extra = [];
+    if (skippedNames.length > 0) {
+      extra.push(
+        `${skippedNames.length} name(s) in the All desk schedule aren't on the Providers tab, so they were skipped (no desk to place them on): ${skippedNames.join(', ')}. Add them as providers (spelled as in the PDF) and re-submit if they should be included.`
+      );
+    }
+    if (unmatchedNames.length === 0) return [...extra, ...engineWarnings];
     return [
+      ...extra,
       `${unmatchedNames.length} name(s) from the uploaded schedule didn't match anyone on the Providers tab, so they're filling rooms on screen but are left OUT of the Provider assignment report and the exported PDF: ${unmatchedNames.join(', ')}. Add them as providers (spelled exactly as in the PDF) if they should be included.`,
       ...engineWarnings
     ];
-  }, [unmatchedNames, engineWarnings]);
+  }, [unmatchedNames, skippedNames, engineWarnings]);
 
   // Real (non-pseudo) provider assignments only — this is what the
   // never-drop-provider report shows. Pseudo/unmatched-name entries are
@@ -177,7 +200,10 @@ function MainApp({ role, onLogout }) {
   );
 
   const handleDeskSubmit = (deskId, rows, scheduleDate) => {
-    const next = { ...rowsByDesk, [deskId]: rows };
+    // A per-desk (Separate File) upload replaces any earlier All-desk upload,
+    // so the same visits are never counted twice.
+    const { [ALL_DESKS_KEY]: _dropped, ...rest } = rowsByDesk;
+    const next = { ...rest, [deskId]: rows };
     setRowsByDeskLocal(next);
     if (scheduleDate) {
       setScheduleDatesByDesk((prev) => ({ ...prev, [deskId]: scheduleDate }));
@@ -215,6 +241,14 @@ function MainApp({ role, onLogout }) {
   };
 
   const handleDownloadDesk = (desk) => {
+    // After an All desk upload every provider's desk comes from the Providers
+    // tab, so a desk's PDF is cut from the combined run (alternate desks
+    // honored) — the same data Submit All uses.
+    if (rowsByDesk[ALL_DESKS_KEY]) {
+      const exportDateAll = scheduleDatesByDesk[desk.id] || date;
+      downloadDeskAssignmentPdf({ desk, date: exportDateAll, rooms, assignments: realAssignments, providers });
+      return;
+    }
     const { rooms: deskOnlyRooms, assignments: deskOnlyAssignments } = buildDeskOnlyReport(desk, rowsByDesk[desk.id] || []);
     // Prefer the date actually printed on this desk's uploaded schedule over
     // today's date, so the export (both its filename and the date printed
@@ -241,7 +275,8 @@ function MainApp({ role, onLogout }) {
   // the next chunk of work runs, rather than only ever being visible after
   // everything is already done.
   const handleSubmitAll = async (rowsByDeskForAll, scheduleDatesForAll, onProgress) => {
-    const next = { ...rowsByDesk, ...rowsByDeskForAll };
+    const { [ALL_DESKS_KEY]: _dropped, ...rest } = rowsByDesk;
+    const next = { ...rest, ...rowsByDeskForAll };
     setRowsByDeskLocal(next);
     if (scheduleDatesForAll) {
       setScheduleDatesByDesk((prev) => ({ ...prev, ...scheduleDatesForAll }));
@@ -285,6 +320,53 @@ function MainApp({ role, onLogout }) {
     }
   };
 
+  // "All desk" import: one combined file for every desk. Stored under the
+  // single ALL_DESKS_KEY entry (Firestore forbids field names like __x__, so
+  // it is a plain name), replacing anything uploaded per desk earlier. Same
+  // output as Submit All: rooms assigned across all desks, then every desk's
+  // PDF downloaded.
+  const handleAllDeskSubmit = async (parsed, onProgress) => {
+    onProgress?.(62, 'Matching providers…');
+    await nextTick();
+    const { rows, corrected } = correctProviderNames(parsed.rows, providers, normalizeName);
+    const next = { [ALL_DESKS_KEY]: rows };
+    setRowsByDeskLocal(next);
+    const datesForAll = {};
+    if (parsed.scheduleDate) desks.forEach((d) => { datesForAll[d.id] = parsed.scheduleDate; });
+    setScheduleDatesByDesk(datesForAll);
+    saveDayRows(date, next).catch((err) => {
+      console.error('Failed to save uploaded rows to Firestore:', err);
+      setFirestoreStatus('error');
+    });
+
+    onProgress?.(70, 'Assigning rooms…');
+    await nextTick();
+    const { dayEntries: matchedEntries, unmatched } = deriveDayEntries(rows, providers);
+    const { placeable } = splitUnmatched(unmatched);
+    const { pseudoProviders, pseudoDayEntries } = buildUnmatchedProviderEntries(placeable, desks);
+    const { assignments: allAssignments } = generateDailyAssignments({
+      desks,
+      rooms,
+      providers: [...providers, ...pseudoProviders],
+      dayEntries: [...matchedEntries, ...pseudoDayEntries],
+      date
+    });
+    const realAll = allAssignments.filter((a) => !a.providerId.startsWith('unmatched-'));
+
+    onProgress?.(78, 'Rooms assigned — generating PDFs…');
+    await nextTick();
+    for (let i = 0; i < desks.length; i++) {
+      const desk = desks[i];
+      downloadDeskAssignmentPdf({ desk, date: datesForAll[desk.id] || date, rooms, assignments: realAll, providers });
+      onProgress?.(Math.min(90, 78 + Math.round(((i + 1) / desks.length) * 12)), `Generated ${desk.name}'s PDF (${i + 1}/${desks.length})…`);
+      await nextTick();
+    }
+    return {
+      correctedCount: corrected,
+      skippedNames: splitUnmatched(unmatched).skippedNames
+    };
+  };
+
   return (
     <div className="app">
       <header className="app-header">
@@ -312,7 +394,7 @@ function MainApp({ role, onLogout }) {
 
       {tab === 'assign' && (
         <>
-          <UploadFlow desks={desks} onDeskSubmit={handleDeskSubmit} onSubmitAll={handleSubmitAll} />
+          <UploadFlow desks={desks} onDeskSubmit={handleDeskSubmit} onSubmitAll={handleSubmitAll} onAllDeskSubmit={handleAllDeskSubmit} />
 
           {warnings.length > 0 && <WarningList warnings={warnings} />}
 
