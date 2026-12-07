@@ -273,6 +273,8 @@ happened ("Working on Desk A providers…", "Shifting Dr. X to Desk B",
 doesn't currently surface it anywhere (an earlier Logs box was removed per
 feedback that it wasn't working as expected).
 
+34. **Spare-room hand-off.** After the adjacency repair, if a provider has no room at all and someone's two rooms are still non-adjacent, the donor keeps just one room (the better match: a room they named themselves, or a video-capable one if needed, else their first) and the freed room goes to the waiting provider. The receiver must be able to use that room: on their home desk and one of their preferred rooms (any usable room if they have no room preferences), or one of their Alt desk rooms on an Alt desk. Never done for an explicit Primary + Second Preferred pair, never for fixed-room providers, and only when someone waiting can actually use the room; otherwise the pair stays and is flagged for manual review. Providers who already have one of two rooms are not helped by this.
+
 ## UI
 
 - **Assign rooms** — no date picker, uses today's date. Each desk submits

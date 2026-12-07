@@ -1877,6 +1877,94 @@ export function generateDailyAssignments({ desks, rooms, providers, dayEntries, 
     collapseSplitProviders();
   }
 
+  // ---- Phase 5b — spare-room hand-off (rule #34) --------------------------
+  // A provider with NO room at all outranks a second room that couldn't be
+  // made adjacent. For each such provider, look for someone whose two rooms
+  // are still non-adjacent after the repair above; if the room they'd lose
+  // is one the waiting provider could legitimately take, the donor keeps
+  // just one room and the waiting provider gets the other.
+  //  - Donor: needs 2 rooms, both filled, not adjacent, not fixed-room, and
+  //    not an explicit Primary + Second Preferred pair (those stay as set).
+  //  - Which room the donor keeps: the better match — a room they named
+  //    themselves (preferred / Set of Rooms / Alt desk rooms) over one the
+  //    system picked, a video-capable room if they need one, else slot 1.
+  //  - Receiver: must be able to use the freed room — on their home desk and
+  //    one of their preferred rooms (or any usable room, if they have no
+  //    room preferences at all), or on an Alt desk and one of that desk's
+  //    Alt desk rooms. Never a room they're forbidden from.
+  //  - Only done when it actually helps someone: if nobody waiting can use
+  //    the freed room, the pair is left as is and flagged for manual review.
+  const isAcceptableFreedRoom = (entry, roomId) => {
+    if (roomForbiddenFor(entry, roomId)) return false;
+    const room = roomState[roomId]?.room;
+    if (!room) return false;
+    const p = entry.provider;
+    if (room.deskId === p.homeDeskId) {
+      const hasPrefs = !!(p.primaryPreferredRoomId || p.secondPreferredRoomId || (p.otherPreferredRoomCodes || []).length);
+      if (!hasPrefs) return true;
+      return (
+        p.primaryPreferredRoomId === roomId ||
+        p.secondPreferredRoomId === roomId ||
+        otherSetRoomIdsInOrder(room.deskId, entry).includes(roomId)
+      );
+    }
+    return altDeskRoomIdsInOrder(room.deskId, entry).includes(roomId);
+  };
+
+  const keepScore = (entry, roomId) => {
+    let score = 0;
+    if (hasHardPreferenceForRoom(entry, roomId)) score += 2;
+    if (entry.needsVideoCapable && roomState[roomId]?.room.videoCapable) score += 4;
+    return score;
+  };
+
+  const handOffSpareRooms = () => {
+    const waiting = assignments
+      .filter((a) => !a.providerId.startsWith('unmatched-') && a.roomSlots.every((sl) => sl.roomId === null))
+      .map((a) => ({ assignment: a, entry: workingEntries.find((e) => e.providerId === a.providerId) }))
+      .filter((w) => w.entry && !(w.entry.provider.fixedRoom && w.entry.patientCount > 0))
+      .sort((a, b) => typeRank(a.entry.provider.type) - typeRank(b.entry.provider.type));
+
+    let changed = false;
+    for (const { assignment: zeroAssignment, entry: zeroEntry } of waiting) {
+      for (const donor of assignments) {
+        if (donor === zeroAssignment || donor.providerId.startsWith('unmatched-')) continue;
+        const donorEntry = workingEntries.find((e) => e.providerId === donor.providerId);
+        if (!donorEntry || donorEntry.effectiveRoomsNeeded !== 2 || donor.roomSlots.length !== 2) continue;
+        if (donorEntry.provider.fixedRoom && donorEntry.patientCount > 0) continue;
+        if (isExplicitPrimarySecondPair(donorEntry, donor)) continue;
+        const [s0, s1] = donor.roomSlots;
+        if (!s0.roomId || !s1.roomId || roomsAdjacentById(s0.roomId, s1.roomId)) continue;
+
+        // Keep the better match; on a tie keep slot 0 and free slot 1.
+        const keepIndex = keepScore(donorEntry, s1.roomId) > keepScore(donorEntry, s0.roomId) ? 1 : 0;
+        const freeIndex = keepIndex === 0 ? 1 : 0;
+        const freedId = donor.roomSlots[freeIndex].roomId;
+        if (!isAcceptableFreedRoom(zeroEntry, freedId)) continue;
+
+        release(freedId, donor.session);
+        if (!canFit(freedId, zeroEntry.session)) {
+          occupy(freedId, donor.session, donor.providerId);
+          continue;
+        }
+        occupy(freedId, zeroEntry.session, zeroEntry.providerId);
+        const freedDeskId = roomState[freedId].room.deskId;
+        zeroAssignment.roomSlots[0] = { roomId: freedId, deskId: freedDeskId, isOverflow: freedDeskId !== zeroEntry.provider.homeDeskId };
+        donor.roomSlots = [donor.roomSlots[keepIndex]];
+        donorEntry.effectiveRoomsNeeded = 1;
+        logs.push(
+          `Gave ${zeroEntry.provider.name} a room by letting ${donorEntry.provider.name} keep just one of two non-adjacent rooms`
+        );
+        changed = true;
+        break;
+      }
+    }
+    return changed;
+  };
+
+  // Bounded: each success removes one waiting provider.
+  for (let i = 0; i < 6 && handOffSpareRooms(); i++);
+
   logs.push('Finalizing all the providers…');
 
   // ---- Final sweep — warnings + video-capable validation ------------------

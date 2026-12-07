@@ -223,3 +223,81 @@ describe('AM/PM half-day sharing (regression)', () => {
     expect(notFound).toHaveLength(1);
   });
 });
+
+describe('spare-room hand-off (non-adjacent pair gives a room to a provider with none)', () => {
+  const run = (rooms, providers, dayEntries) => generateDailyAssignments({ desks, rooms, providers, dayEntries, date: '2026-09-08' });
+  const entry = (providerId, patientCount, extra = {}) => ({ providerId, isWorking: true, patientCount, session: 'FULL', ...extra });
+  const slotsOf = (assignments, id) => assignments.find((a) => a.providerId === id).roomSlots.map((s) => s.roomId);
+  // 84 and 94 are not adjacent (rule #17 needs the same suffix and a gap of exactly 2).
+  const farRooms = () => [room('r84', 'a', { code: '84' }), room('r94', 'a', { code: '94' })];
+  const two = (id, over = {}) => baseProvider({ id, name: id, preferredNumberOfRooms: 2, ...over });
+  const one = (id, over = {}) => baseProvider({ id, name: id, ...over });
+
+  it('a provider left with no room gets one of the two non-adjacent rooms; the donor keeps the other', () => {
+    const { assignments } = run(farRooms(), [two('anoop'), one('zed')], [entry('anoop', 20), entry('zed', 3)]);
+    const anoop = slotsOf(assignments, 'anoop');
+    const zed = slotsOf(assignments, 'zed');
+    expect(anoop).toHaveLength(1);
+    expect(anoop[0]).not.toBe(null);
+    expect(zed[0]).not.toBe(null);
+    expect(zed[0]).not.toBe(anoop[0]);
+  });
+
+  it('removes the "aren\'t adjacent" warning for the donor and the Not Found warning for the receiver', () => {
+    const { warnings } = run(farRooms(), [two('anoop'), one('zed')], [entry('anoop', 20), entry('zed', 3)]);
+    expect(warnings.some((w) => w.includes("aren't adjacent"))).toBe(false);
+    expect(warnings.some((w) => w.includes('could not be assigned'))).toBe(false);
+  });
+
+  it('leaves the pair alone when nobody is waiting for a room', () => {
+    const { assignments, warnings } = run(farRooms(), [two('anoop')], [entry('anoop', 20)]);
+    expect(slotsOf(assignments, 'anoop').filter(Boolean)).toHaveLength(2);
+    expect(warnings.some((w) => w.includes("aren't adjacent"))).toBe(true);
+  });
+
+  it('never splits an explicit Primary + Second Preferred Room pair', () => {
+    const providers = [two('anoop', { primaryPreferredRoomId: 'r84', secondPreferredRoomId: 'r94' }), one('zed')];
+    const { assignments } = run(farRooms(), providers, [entry('anoop', 20), entry('zed', 3)]);
+    expect(slotsOf(assignments, 'anoop').sort()).toEqual(['r84', 'r94']);
+  });
+
+  it('does not give a room on a desk the receiver cannot use', () => {
+    // Zed is a Desk B provider with no alternate desk; the spare rooms are on Desk A.
+    const providers = [two('anoop'), one('zed', { homeDeskId: 'b' })];
+    const { assignments } = run(farRooms(), providers, [entry('anoop', 20), entry('zed', 3)]);
+    expect(slotsOf(assignments, 'anoop').filter(Boolean)).toHaveLength(2);
+    expect(slotsOf(assignments, 'zed')[0]).toBe(null);
+  });
+
+  it('does not give a room outside the receiver\'s own preferred rooms', () => {
+    const rooms = [...farRooms(), room('r30', 'a', { code: '30' })];
+    const providers = [
+      two('anoop'),
+      one('quinn', { primaryPreferredRoomId: 'r30' }),
+      one('zed', { primaryPreferredRoomId: 'r30' })
+    ];
+    const { assignments } = run(rooms, providers, [entry('anoop', 20), entry('quinn', 15), entry('zed', 3)]);
+    expect(slotsOf(assignments, 'zed')[0]).toBe(null);
+  });
+
+  it('keeps the donor\'s own preferred room when choosing which one to keep', () => {
+    const providers = [two('anoop', { otherPreferredRoomCodes: ['94', '84'] }), one('zed')];
+    const { assignments } = run(farRooms(), providers, [entry('anoop', 20), entry('zed', 3)]);
+    expect(slotsOf(assignments, 'anoop')).toHaveLength(1);
+    expect(slotsOf(assignments, 'zed')[0]).not.toBe(null);
+  });
+
+  it('never gives the same room to two providers', () => {
+    const providers = [two('anoop'), one('zed'), one('yan')];
+    const { assignments } = run(farRooms(), providers, [entry('anoop', 20), entry('zed', 3), entry('yan', 2)]);
+    const all = assignments.flatMap((a) => a.roomSlots.map((s) => s.roomId)).filter(Boolean);
+    expect(new Set(all).size).toBe(all.length);
+  });
+
+  it('only helps providers who have no room at all, not ones that already have one of two', () => {
+    const rooms = [...farRooms(), room('r10', 'a', { code: '10' })];
+    const providers = [two('anoop'), two('ziad')];
+    const { assignments } = run(rooms, providers, [entry('anoop', 20), entry('ziad', 10)]);
+    for (const a of assignments) expect(a.roomSlots.some((s) => s.roomId)).toBe(true);
+  });
+});
