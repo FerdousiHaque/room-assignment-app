@@ -262,11 +262,11 @@ export default function UploadFlow({ desks, onDeskSubmit, onSubmitAll, onAllDesk
         <>
           <p className="upload-hint">
             One combined schedule file for every desk. Each provider is placed using the desk set on
-            the Providers tab. The report holds no patient information, and none is read or saved.
+            the Providers tab.
           </p>
           <div className={`upload-desk-row ${summary ? 'done' : ''}`}>
             <div className="upload-desk-row-main">
-              <span className="upload-desk-name">All desk</span>
+              <span className="upload-desk-name">All Desk</span>
               <input
                 type="file"
                 accept="application/pdf"
